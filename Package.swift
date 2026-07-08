@@ -16,6 +16,7 @@ let package = Package(
             dependencies: ["SDCore", "SDEngine"],
             path: "Sources/ShaderDeskApp"
         ),
-        .testTarget(name: "SDCoreTests", dependencies: ["SDCore"]),
+        // CLT-only dev machines have no XCTest; `swift run sd-selftest` is the test suite.
+        .executableTarget(name: "sd-selftest", dependencies: ["SDCore"], path: "Sources/SDSelfTest"),
     ]
 )
