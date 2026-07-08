@@ -1,5 +1,6 @@
 import AppKit
 import MetalKit
+import SDCore
 
 /// Renders a runtime-compiled Metal fragment shader with an MTKView.
 @MainActor

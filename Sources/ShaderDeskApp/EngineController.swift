@@ -3,19 +3,42 @@ import Combine
 import SDCore
 import SDEngine
 
-/// The conductor: owns the desktop windows and their renderers.
-/// Phase 1 scope: one shader wallpaper on the main display.
+/// The conductor: owns one desktop window + renderer per display, reconciles
+/// them against topology changes, and applies the multi-display mode.
 @MainActor
 final class EngineController: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var lastError: String?
+    @Published private(set) var screenCount = 0
+
+    @Published var mode: MultiDisplayMode = .spanned {
+        didSet { if isRunning { applyViewports() } }
+    }
+    /// Renders the bezel-crossing diagnostic pattern instead of the default shader.
+    @Published var useDiagnosticShader = false {
+        didSet { if isRunning { recompileAll() } }
+    }
+
+    private struct DisplayUnit {
+        let window: DesktopWindow
+        let renderer: ShaderRenderer
+    }
 
     private let clock = RenderClock()
-    private var windows: [DesktopWindow] = []
-    private var renderers: [any WallpaperRenderer] = []
+    private var units: [String: DisplayUnit] = [:]
+    private var topology = ScreenTopology(screens: [])
+    private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
 
+    private var currentFragment: String {
+        useDiagnosticShader ? BuiltinShaders.spanDiagnosticFragment : BuiltinShaders.defaultFragment
+    }
+
     init() {
+        // Dev flag: launch with the bezel-crossing diagnostic pattern active.
+        if ProcessInfo.processInfo.arguments.contains("--diagnostic") {
+            useDiagnosticShader = true
+        }
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
@@ -29,41 +52,86 @@ final class EngineController: ObservableObject {
 
     func start() {
         guard !isRunning else { return }
-        guard let screen = NSScreen.main else {
-            lastError = "No display found"
-            return
-        }
         lastError = nil
-
-        do {
-            let window = DesktopWindow(screenFrame: screen.frame)
-            let renderer = try ShaderRenderer(clock: clock)
-            try renderer.compile(fragmentSource: BuiltinShaders.defaultFragment)
-            renderer.attach(to: window.contentView!)
-
-            let scale = Float(screen.backingScaleFactor)
-            let size = SIMD2(Float(screen.frame.width) * scale, Float(screen.frame.height) * scale)
-            renderer.update(viewport: ViewportInfo(drawableSize: size, scale: scale))
-
-            window.assertDesktopPlacement()
-            windows = [window]
-            renderers = [renderer]
-            isRunning = true
-        } catch {
-            lastError = error.localizedDescription
-            stop()
+        isRunning = true
+        displayObserver = DisplayObserver { [weak self] topology in
+            self?.reconcile(topology)
         }
+        reconcile(DisplayObserver.currentTopology())
     }
 
     func stop() {
-        for renderer in renderers { renderer.detach() }
-        for window in windows { window.orderOut(nil) }
-        renderers = []
-        windows = []
+        displayObserver = nil
+        for unit in units.values {
+            unit.renderer.detach()
+            unit.window.orderOut(nil)
+        }
+        units = [:]
+        topology = ScreenTopology(screens: [])
+        screenCount = 0
         isRunning = false
     }
 
+    /// Diff the new topology against live windows: tear down removed displays,
+    /// create added ones, resize moved ones — then recompute every viewport
+    /// (spanned canvases change whenever any display does).
+    private func reconcile(_ newTopology: ScreenTopology) {
+        guard isRunning else { return }
+        topology = newTopology
+        screenCount = newTopology.screens.count
+        let alive = Set(newTopology.screens.map(\.id))
+
+        for (id, unit) in units where !alive.contains(id) {
+            unit.renderer.detach()
+            unit.window.orderOut(nil)
+            units.removeValue(forKey: id)
+        }
+
+        for screen in newTopology.screens {
+            if let unit = units[screen.id] {
+                if unit.window.frame != screen.frame {
+                    unit.window.setFrame(screen.frame, display: true)
+                }
+            } else {
+                do {
+                    let window = DesktopWindow(screenFrame: screen.frame)
+                    let renderer = try ShaderRenderer(clock: clock)
+                    try renderer.compile(fragmentSource: currentFragment)
+                    renderer.attach(to: window.contentView!)
+                    window.assertDesktopPlacement()
+                    units[screen.id] = DisplayUnit(window: window, renderer: renderer)
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            }
+        }
+
+        applyViewports()
+        assertPlacement()
+    }
+
+    private func applyViewports() {
+        let viewports = CanvasLayout.viewports(for: topology, mode: mode)
+        for (id, unit) in units {
+            if let viewport = viewports[id] {
+                unit.renderer.update(viewport: viewport)
+            }
+        }
+    }
+
+    private func recompileAll() {
+        for unit in units.values {
+            do {
+                try unit.renderer.compile(fragmentSource: currentFragment)
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
     private func assertPlacement() {
-        for window in windows { window.assertDesktopPlacement() }
+        for unit in units.values {
+            unit.window.assertDesktopPlacement()
+        }
     }
 }

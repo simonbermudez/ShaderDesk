@@ -12,7 +12,7 @@ public enum BuiltinShaders {
     using namespace metal;
 
     struct SDUniforms {
-        float4 resolution;   // xy: display drawable px; z: content scale
+        float4 resolution;   // xy: display drawable px; z: content scale; w: canvas px per drawable px
         float4 canvas;       // xy: canvas size px; zw: display origin in canvas (top-left)
         float4 time;         // x: time s; y: delta; z: fps; w: frame index
         float4 mouse;        // canvas px, bottom-left origin (ShaderToy semantics)
@@ -36,7 +36,7 @@ public enum BuiltinShaders {
     // Pixel position in canvas space, top-left origin. Use this to be seamless
     // across displays in spanned mode.
     static inline float2 sd_canvas_coord(float4 fragPosition, constant SDUniforms& u) {
-        return fragPosition.xy + u.canvas.zw;
+        return fragPosition.xy * u.resolution.w + u.canvas.zw;
     }
 
     // ShaderToy-style fragCoord: canvas space, bottom-left origin.

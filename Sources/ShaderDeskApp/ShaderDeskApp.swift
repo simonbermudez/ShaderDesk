@@ -1,4 +1,5 @@
 import SwiftUI
+import SDCore
 
 @main
 struct ShaderDeskApp: App {
@@ -24,9 +25,19 @@ struct ContentView: View {
             Text("ShaderDesk")
                 .font(.title.bold())
             Text(engine.isRunning
-                 ? "Shader wallpaper is running on your desktop."
+                 ? "Shader wallpaper is running on \(engine.screenCount) display\(engine.screenCount == 1 ? "" : "s")."
                  : "Wallpaper engine is stopped.")
                 .foregroundStyle(.secondary)
+
+            Picker("Mode", selection: $engine.mode) {
+                Text("Cloned").tag(MultiDisplayMode.cloned)
+                Text("Per Display").tag(MultiDisplayMode.independent)
+                Text("Spanned").tag(MultiDisplayMode.spanned)
+            }
+            .pickerStyle(.segmented)
+
+            Toggle("Span diagnostic pattern", isOn: $engine.useDiagnosticShader)
+                .toggleStyle(.checkbox)
 
             if let error = engine.lastError {
                 Text(error)

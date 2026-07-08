@@ -1,4 +1,5 @@
 import AppKit
+import SDCore
 
 /// A wallpaper content renderer. Renderers attach to a host view they are
 /// given — the app hosts them in desktop-level windows, the screensaver in the
