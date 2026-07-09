@@ -26,7 +26,8 @@ final class EngineController: ObservableObject {
     private var units: [String: DisplayUnit] = [:]
     private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
-    private var storeSink: AnyCancellable?
+    private var storeSinks: Set<AnyCancellable> = []
+    private(set) var playlistScheduler: PlaylistScheduler?
     /// Compiled program cache keyed by item id (translation isn't free).
     private var programCache: [UUID: FragmentProgram] = [:]
 
@@ -54,11 +55,27 @@ final class EngineController: ObservableObject {
             MainActor.assumeIsolated { self?.assertPlacement() }
         }
 
-        // Re-render when assignments change (drop the first replay).
-        storeSink = store.$assignments
+        // Re-render when assignments or playlist positions change. Async
+        // delivery (next runloop turn) so a publish can never re-enter
+        // applyAssignments mid-iteration.
+        store.$assignments
             .dropFirst()
             .removeDuplicates()
+            .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.applyAssignments() }
+            .store(in: &storeSinks)
+        store.$playlistStates
+            .dropFirst()
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in self?.applyAssignments() }
+            .store(in: &storeSinks)
+
+        playlistScheduler = PlaylistScheduler(store: store)
+    }
+
+    func nextWallpaper() {
+        playlistScheduler?.advanceAssigned()
     }
 
     // MARK: - Lifecycle
@@ -136,7 +153,8 @@ final class EngineController: ObservableObject {
         lastError = nil
 
         for (displayID, var unit) in units {
-            let itemID = store.assignments.item(forDisplay: displayID)
+            // Assignment refs resolve through playlists to a concrete item.
+            let itemID = store.resolveWallpaper(store.assignments.item(forDisplay: displayID))
                 ?? WallpaperItem.builtinAurora.id
             if unit.itemID != itemID {
                 do {

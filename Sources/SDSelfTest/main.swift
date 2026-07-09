@@ -110,6 +110,65 @@ checks.append(Check(name: "LibraryStore round-trips items, assignments, settings
     try expect(reloaded.assignments.perDisplay.isEmpty, "dangling assignment after remove")
 })
 
+// MARK: - Playlists
+
+checks.append(Check(name: "Playlist advance, wrap, resolve, persistence") {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sd-selftest-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = LibraryStore(rootURL: root)
+    let a = try store.importShader(name: "A", source: "void mainImage(){}", language: .msl)
+    let b = try store.importShader(name: "B", source: "void mainImage(){}", language: .msl)
+    let playlist = Playlist(name: "P", itemIDs: [a.id, b.id], intervalMinutes: 5)
+    store.addPlaylist(playlist)
+
+    try expect(store.resolveWallpaper(playlist.id) == a.id, "should start at A")
+    store.advancePlaylist(playlist.id)
+    try expect(store.resolveWallpaper(playlist.id) == b.id, "should advance to B")
+    store.advancePlaylist(playlist.id)
+    try expect(store.resolveWallpaper(playlist.id) == a.id, "should wrap to A")
+    // Direct item refs resolve to themselves.
+    try expect(store.resolveWallpaper(a.id) == a.id, "item ref should pass through")
+
+    // Position survives reload.
+    store.advancePlaylist(playlist.id)
+    let reloaded = LibraryStore(rootURL: root)
+    try expect(reloaded.resolveWallpaper(playlist.id) == b.id, "position lost on reload")
+
+    // Removing an item heals membership and state.
+    reloaded.remove(b)
+    try expect(reloaded.playlist(withID: playlist.id)?.itemIDs == [a.id], "membership not healed")
+    try expect(reloaded.resolveWallpaper(playlist.id) == a.id, "state not healed")
+
+    // Deleting an assigned playlist falls back to the built-in.
+    reloaded.assignments.globalItem = playlist.id
+    reloaded.removePlaylist(playlist.id)
+    try expect(reloaded.assignments.globalItem == WallpaperItem.builtinAurora.id,
+               "assignment not reset")
+})
+
+checks.append(Check(name: "Shuffled playlist covers all items each cycle") {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sd-selftest-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = LibraryStore(rootURL: root)
+    var ids: [UUID] = []
+    for i in 0..<5 {
+        ids.append(try store.importShader(name: "S\(i)", source: "", language: .msl).id)
+    }
+    let playlist = Playlist(name: "P", itemIDs: ids, shuffle: true)
+    store.addPlaylist(playlist)
+
+    var seen = Set<UUID>()
+    for _ in 0..<5 {
+        if let current = store.resolveWallpaper(playlist.id) { seen.insert(current) }
+        store.advancePlaylist(playlist.id)
+    }
+    try expect(seen == Set(ids), "cycle missed items: \(seen.count)/5")
+})
+
 // MARK: - Shader translation corpus
 
 /// Translate + Metal-compile + build a render pipeline: the full path a pasted

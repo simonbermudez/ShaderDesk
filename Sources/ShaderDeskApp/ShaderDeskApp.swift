@@ -1,15 +1,36 @@
 import SwiftUI
 import SDCore
 
+/// Engine startup hangs off app launch, NOT the main window appearing — the
+/// window may never open (menu-bar-only session, state restoration skipped
+/// after a crash) and the wallpaper must still come up.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var onLaunch: (@MainActor () -> Void)?
+
+    nonisolated func applicationDidFinishLaunching(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            AppDelegate.onLaunch?()
+        }
+    }
+}
+
 @main
 struct ShaderDeskApp: App {
     @StateObject private var engine: EngineController
     @StateObject private var store: LibraryStore
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
         let store = LibraryStore()
+        let engine = EngineController(store: store)
         _store = StateObject(wrappedValue: store)
-        _engine = StateObject(wrappedValue: EngineController(store: store))
+        _engine = StateObject(wrappedValue: engine)
+        AppDelegate.onLaunch = {
+            if store.settings.startEngineOnLaunch {
+                engine.start()
+            }
+        }
     }
 
     var body: some Scene {
@@ -17,11 +38,6 @@ struct ShaderDeskApp: App {
             MainWindow()
                 .environmentObject(engine)
                 .environmentObject(store)
-                .task {
-                    if store.settings.startEngineOnLaunch {
-                        engine.start()
-                    }
-                }
         }
 
         MenuBarExtra("ShaderDesk", systemImage: "sparkles.tv") {
@@ -35,12 +51,14 @@ struct ShaderDeskApp: App {
 struct MainWindow: View {
     enum Section: String, CaseIterable, Identifiable {
         case wallpapers = "Wallpapers"
+        case playlists = "Playlists"
         case displays = "Displays"
         case settings = "Settings"
         var id: String { rawValue }
         var icon: String {
             switch self {
             case .wallpapers: "photo.on.rectangle.angled"
+            case .playlists: "play.square.stack"
             case .displays: "display.2"
             case .settings: "gearshape"
             }
@@ -59,6 +77,7 @@ struct MainWindow: View {
         } detail: {
             switch selection {
             case .wallpapers: LibraryView()
+            case .playlists: PlaylistsView()
             case .displays: DisplaysView()
             case .settings: SettingsView()
             }
@@ -97,6 +116,8 @@ struct MenuBarContent: View {
                 engine.setPaused(!engine.isPaused)
             }
             .keyboardShortcut("p")
+            Button("Next Wallpaper") { engine.nextWallpaper() }
+                .keyboardShortcut("n")
             Button("Stop Wallpaper") { engine.stop() }
         } else {
             Button("Start Wallpaper") { engine.start() }
