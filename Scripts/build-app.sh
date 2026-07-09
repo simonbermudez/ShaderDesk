@@ -13,6 +13,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp ".build/$CONFIG/ShaderDesk" "$APP/Contents/MacOS/ShaderDesk"
 
+# Bundle the screensaver so the app can install it (best-effort; skip if unbuilt).
+if [ -d "build/ShaderDeskSaver.saver" ]; then
+    cp -R "build/ShaderDeskSaver.saver" "$APP/Contents/Resources/"
+fi
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

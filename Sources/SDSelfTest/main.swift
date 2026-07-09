@@ -83,6 +83,25 @@ checks.append(Check(name: "Topology sorts screens stably left-to-right") {
     try expect(vp["L"]!.displayIndex == 0 && vp["R"]!.displayIndex == 1, "indices")
 })
 
+// MARK: - Saver config
+
+checks.append(Check(name: "SaverConfig round-trips and compiles offscreen") {
+    guard let device = MTLCreateSystemDefaultDevice() else { return }
+    // A shader config carrying MSL the saver would render.
+    let program = FragmentProgram.default
+    let config = SaverConfig(content: .shader(
+        librarySource: program.librarySource, functionName: program.functionName))
+    let data = try JSONEncoder().encode(config)
+    let decoded = try JSONDecoder().decode(SaverConfig.self, from: data)
+    guard case let .shader(source, function) = decoded.content else {
+        throw Failure(message: "content not a shader after round-trip")
+    }
+    // The saver compiles the library and renders — verify that path.
+    _ = try OffscreenRenderer.render(
+        FragmentProgram(librarySource: source, functionName: function),
+        width: 64, height: 64, device: device)
+})
+
 // MARK: - Power policy
 
 checks.append(Check(name: "PowerPolicy: AC full speed, battery throttles") {

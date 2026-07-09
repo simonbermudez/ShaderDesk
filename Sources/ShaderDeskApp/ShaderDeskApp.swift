@@ -32,6 +32,12 @@ struct ShaderDeskApp: App {
             if store.settings.startEngineOnLaunch {
                 engine.start()
             }
+            // Dev flag: --screensaver activates the idle screensaver immediately.
+            if ProcessInfo.processInfo.arguments.contains("--screensaver") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    engine.idleScreensaver.activate()
+                }
+            }
         }
     }
 

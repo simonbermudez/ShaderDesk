@@ -35,6 +35,7 @@ final class EngineController: ObservableObject {
     private let powerMonitor = PowerMonitor()
     private let occlusionMonitor = OcclusionMonitor()
     private var powerSink: AnyCancellable?
+    private(set) var idleScreensaver: IdleScreensaver!
     private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
     private var storeSinks: Set<AnyCancellable> = []
@@ -82,6 +83,17 @@ final class EngineController: ObservableObject {
             .sink { [weak self] _ in self?.applyAssignments() }
             .store(in: &storeSinks)
 
+        // Keep the screensaver's sandbox container in sync with the active
+        // wallpaper (debounced so shader edits don't thrash the disk).
+        store.$assignments
+            .removeDuplicates()
+            .debounce(for: .seconds(1), scheduler: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                SaverContentMirror.sync(store: self.store)
+            }
+            .store(in: &storeSinks)
+
         playlistScheduler = PlaylistScheduler(store: store)
 
         // Recompute render directives whenever power state or settings change.
@@ -103,6 +115,21 @@ final class EngineController: ObservableObject {
             }
             if changed { self.applyPowerDirectives() }
         }
+
+        idleScreensaver = IdleScreensaver(store: store) { [weak self] item in
+            guard let self else { throw ShaderCompileError(diagnostics: [], log: "engine gone") }
+            return try self.makeRenderer(for: item, mode: .independent)
+        }
+        syncIdleScreensaver()
+        store.$settings
+            .map(\.screensaverIdleMinutes)
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.syncIdleScreensaver() }
+            .store(in: &storeSinks)
+    }
+
+    private func syncIdleScreensaver() {
+        idleScreensaver.idleSeconds = TimeInterval(store.settings.screensaverIdleMinutes) * 60
     }
 
     var currentPowerState: PowerState { powerMonitor.state }
