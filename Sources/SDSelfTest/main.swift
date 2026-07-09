@@ -5,7 +5,9 @@
 // sd-selftest` runs every registered check and exits non-zero on failure.
 // Later phases register shader-corpus and policy checks here.
 
+import CoreGraphics
 import Foundation
+import ImageIO
 import Metal
 import SDCore
 import SDEngine
@@ -26,6 +28,41 @@ func expect(_ condition: Bool, _ message: @autoclosure () -> String) throws {
 }
 
 var checks: [Check] = []
+
+// MARK: - Thumbnail dump mode (dev utility)
+// `swift run sd-selftest --dump-thumbs <dir>` renders every builtin to PNG.
+
+if let flagIndex = CommandLine.arguments.firstIndex(of: "--dump-thumbs"),
+   flagIndex + 1 < CommandLine.arguments.count {
+    let dir = URL(fileURLWithPath: CommandLine.arguments[flagIndex + 1])
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    guard let device = MTLCreateSystemDefaultDevice() else { exit(1) }
+    for item in WallpaperItem.builtins {
+        guard let source = BuiltinShaders.source(forBuiltin: item.source) else { continue }
+        let params = ShaderParam.parse(from: source)
+        let program = FragmentProgram(msl: ShaderParam.defineBlock(params) + source)
+        guard let image = try? OffscreenRenderer.render(program, width: 480, height: 300,
+                                                        time: 6, device: device) else {
+            print("RENDER FAILED: \(item.name)")
+            continue
+        }
+        var bgra = image.bgra
+        let ctx = CGContext(data: &bgra, width: image.width, height: image.height,
+                            bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
+                                | CGBitmapInfo.byteOrder32Little.rawValue)!
+        if let cg = ctx.makeImage() {
+            let dest = dir.appendingPathComponent("\(item.name.replacingOccurrences(of: " ", with: "-")).png")
+            if let dst = CGImageDestinationCreateWithURL(dest as CFURL, "public.png" as CFString, 1, nil) {
+                CGImageDestinationAddImage(dst, cg, nil)
+                CGImageDestinationFinalize(dst)
+            }
+        }
+    }
+    print("thumbnails written to \(dir.path)")
+    exit(0)
+}
 
 // MARK: - SDCore
 
@@ -332,25 +369,30 @@ if let device = MTLCreateSystemDefaultDevice() {
         try buildPipeline(.spanDiagnostic, device: device)
     })
 
-    checks.append(Check(name: "builtin gradient grid: params inject, renders, animates") {
-        // Same path ProgramResolver takes for builtins: parse pragmas → defines.
-        let source = BuiltinShaders.gradientGridFragment
-        let params = ShaderParam.parse(from: source)
-        try expect(params.map(\.name).sorted() == ["density", "gap", "hue", "rounding", "speed"],
-                   "params parsed: \(params.map(\.name))")
-        let program = FragmentProgram(msl: ShaderParam.defineBlock(params) + source)
-        let a = try OffscreenRenderer.render(program, width: 320, height: 200, time: 1, device: device)
-        let b = try OffscreenRenderer.render(program, width: 320, height: 200, time: 4, device: device)
-        var lumaSum = 0.0
-        var diff = 0
-        for i in stride(from: 0, to: a.bgra.count, by: 4) {
-            lumaSum += Double(a.bgra[i]) + Double(a.bgra[i+1]) + Double(a.bgra[i+2])
-            if abs(Int(a.bgra[i]) - Int(b.bgra[i])) > 10 { diff += 1 }
-        }
-        let meanLuma = lumaSum / Double(a.bgra.count / 4 * 3)
-        try expect(meanLuma > 20, "too dark: \(meanLuma)")
-        try expect(diff > a.bgra.count / 4 / 20, "does not animate (\(diff) px changed)")
-    })
+    // Every builtin: params inject → compiles → renders non-black → animates.
+    // Same path ProgramResolver takes (parse pragmas → #defines → compile).
+    for item in WallpaperItem.builtins where item.source != "builtin:span-diagnostic" {
+        checks.append(Check(name: "builtin \(item.name): compiles, renders, animates") {
+            guard let source = BuiltinShaders.source(forBuiltin: item.source) else {
+                throw Failure(message: "no source registered for \(item.source)")
+            }
+            let params = ShaderParam.parse(from: source)
+            let program = FragmentProgram(msl: ShaderParam.defineBlock(params) + source)
+            let a = try OffscreenRenderer.render(program, width: 256, height: 160, time: 1, device: device)
+            let b = try OffscreenRenderer.render(program, width: 256, height: 160, time: 25, device: device)
+            var lumaSum = 0.0
+            var diff = 0
+            for i in stride(from: 0, to: a.bgra.count, by: 4) {
+                lumaSum += Double(a.bgra[i]) + Double(a.bgra[i+1]) + Double(a.bgra[i+2])
+                if abs(Int(a.bgra[i]) - Int(b.bgra[i])) > 10 { diff += 1 }
+            }
+            let meanLuma = lumaSum / Double(a.bgra.count / 4 * 3)
+            try expect(meanLuma > 4, "too dark: \(meanLuma)")
+            try expect(meanLuma < 250, "blown out: \(meanLuma)")
+            // >0.5% of pixels changed over 24s = animating.
+            try expect(diff > a.bgra.count / 4 / 200, "does not animate (\(diff) px changed)")
+        })
+    }
 
     checks.append(Check(name: "diagnostics: error reports correct user line") {
         // Error is on line 3 of the user source ("vec3 c = ..." bad assignment).

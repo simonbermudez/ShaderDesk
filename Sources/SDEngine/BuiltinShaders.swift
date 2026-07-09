@@ -45,6 +45,41 @@ public enum BuiltinShaders {
         return float2(tl.x, u.canvas.y - tl.y);
     }
 
+    // --- Noise helpers, available to every Metal shader ---
+
+    static inline float sd_hash21(float2 p) {
+        p = fract(p * float2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+    }
+
+    static inline float2 sd_hash22(float2 p) {
+        float n = sin(dot(p, float2(41.0, 289.0)));
+        return fract(float2(262144.0, 32768.0) * n);
+    }
+
+    // Value noise in [0, 1].
+    static inline float sd_noise(float2 p) {
+        float2 i = floor(p), f = fract(p);
+        float2 e = f * f * (3.0 - 2.0 * f);
+        float a = sd_hash21(i);
+        float b = sd_hash21(i + float2(1.0, 0.0));
+        float c = sd_hash21(i + float2(0.0, 1.0));
+        float d = sd_hash21(i + float2(1.0, 1.0));
+        return mix(mix(a, b, e.x), mix(c, d, e.x), e.y);
+    }
+
+    // 4-octave fractal noise in roughly [0, 1].
+    static inline float sd_fbm(float2 p) {
+        float v = 0.0, a = 0.5;
+        for (int i = 0; i < 4; i++) {
+            v += a * sd_noise(p);
+            p = p * 2.03 + float2(17.3, 9.1);
+            a *= 0.5;
+        }
+        return v;
+    }
+
     """
 
     /// Default wallpaper: slow aurora bands. Canvas-space, so it spans displays

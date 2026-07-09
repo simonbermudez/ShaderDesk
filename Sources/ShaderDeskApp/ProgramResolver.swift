@@ -9,14 +9,9 @@ import SDShaderCompiler
 @MainActor
 enum ProgramResolver {
     /// Source text + language for a builtin shader item (also used by
-    /// "Duplicate as Editable Copy").
+    /// "Duplicate as Editable Copy"). All builtins are MSL.
     static func builtinSource(for item: WallpaperItem) -> (source: String, language: ShaderLanguage)? {
-        switch item.source {
-        case "builtin:aurora": (BuiltinShaders.defaultFragment, .msl)
-        case "builtin:span-diagnostic": (BuiltinShaders.spanDiagnosticFragment, .msl)
-        case "builtin:gradient-grid": (BuiltinShaders.gradientGridFragment, .msl)
-        default: nil
-        }
+        BuiltinShaders.source(forBuiltin: item.source).map { ($0, .msl) }
     }
 
     static func program(for item: WallpaperItem, store: LibraryStore) throws -> FragmentProgram {

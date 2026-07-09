@@ -57,9 +57,32 @@ public struct WallpaperItem: Codable, Sendable, Identifiable, Equatable, Hashabl
         kind: .shader, name: "Gradient Grid", source: "builtin:gradient-grid", language: .msl,
         createdAt: .distantPast
     )
-    public static let builtins: [WallpaperItem] = [
-        builtinAurora, builtinGradientGrid, builtinSpanDiagnostic,
+
+    /// Gallery shaders (sources live in SDEngine's ShaderGallery). UUIDs are
+    /// persisted in assignments — never renumber existing entries.
+    private static let galleryDefs: [(uuid: String, name: String, slug: String)] = [
+        ("B0000000-0000-0000-0000-000000000011", "Nebula", "nebula"),
+        ("B0000000-0000-0000-0000-000000000012", "Silk", "silk"),
+        ("B0000000-0000-0000-0000-000000000013", "Lava Lamp", "lava-lamp"),
+        ("B0000000-0000-0000-0000-000000000014", "Starfield", "starfield"),
+        ("B0000000-0000-0000-0000-000000000015", "Retro Plasma", "retro-plasma"),
+        ("B0000000-0000-0000-0000-000000000016", "Stained Glass", "stained-glass"),
+        ("B0000000-0000-0000-0000-000000000017", "Dusk Ridges", "dusk-ridges"),
+        ("B0000000-0000-0000-0000-000000000018", "Neon Rain", "neon-rain"),
+        ("B0000000-0000-0000-0000-000000000019", "Mesh Flow", "mesh-flow"),
+        ("B0000000-0000-0000-0000-00000000001A", "Bokeh", "bokeh"),
     ]
+
+    public static let builtins: [WallpaperItem] =
+        [builtinAurora, builtinGradientGrid]
+        + galleryDefs.map { def in
+            WallpaperItem(
+                id: UUID(uuidString: def.uuid)!,
+                kind: .shader, name: def.name, source: "builtin:\(def.slug)",
+                language: .msl, createdAt: .distantPast
+            )
+        }
+        + [builtinSpanDiagnostic]
 }
 
 /// How wallpapers map onto displays.
