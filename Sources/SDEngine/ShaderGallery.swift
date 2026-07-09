@@ -361,6 +361,16 @@ public extension BuiltinShaders {
         case "builtin:neon-rain": ShaderGallery.neonRain
         case "builtin:mesh-flow": ShaderGallery.meshFlow
         case "builtin:bokeh": ShaderGallery.bokeh
+        case "builtin:spectrum-ribbon": ShaderGallery.spectrumRibbon
+        case "builtin:liquid-chrome": ShaderGallery.liquidChrome
+        case "builtin:soft-orb": ShaderGallery.softOrb
+        case "builtin:glass-aurora": ShaderGallery.glassAurora
+        case "builtin:prism-flow": ShaderGallery.prismFlow
+        case "builtin:frosted-bloom": ShaderGallery.frostedBloom
+        case "builtin:deep-spectrum": ShaderGallery.deepSpectrum
+        case "builtin:satin-wave": ShaderGallery.satinWave
+        case "builtin:halo-glow": ShaderGallery.haloGlow
+        case "builtin:vapor-peaks": ShaderGallery.vaporPeaks
         default: nil
         }
     }

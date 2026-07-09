@@ -73,9 +73,31 @@ public struct WallpaperItem: Codable, Sendable, Identifiable, Equatable, Hashabl
         ("B0000000-0000-0000-0000-00000000001A", "Bokeh", "bokeh"),
     ]
 
+    /// Second batch, styled after Apple's own design language (sources in
+    /// SDEngine's ShaderGalleryApple). Continues the UUID sequence.
+    private static let galleryDefsApple: [(uuid: String, name: String, slug: String)] = [
+        ("B0000000-0000-0000-0000-00000000001B", "Spectrum Ribbon", "spectrum-ribbon"),
+        ("B0000000-0000-0000-0000-00000000001C", "Liquid Chrome", "liquid-chrome"),
+        ("B0000000-0000-0000-0000-00000000001D", "Soft Orb", "soft-orb"),
+        ("B0000000-0000-0000-0000-00000000001E", "Glass Aurora", "glass-aurora"),
+        ("B0000000-0000-0000-0000-00000000001F", "Prism Flow", "prism-flow"),
+        ("B0000000-0000-0000-0000-000000000020", "Frosted Bloom", "frosted-bloom"),
+        ("B0000000-0000-0000-0000-000000000021", "Deep Spectrum", "deep-spectrum"),
+        ("B0000000-0000-0000-0000-000000000022", "Satin Wave", "satin-wave"),
+        ("B0000000-0000-0000-0000-000000000023", "Halo Glow", "halo-glow"),
+        ("B0000000-0000-0000-0000-000000000024", "Vapor Peaks", "vapor-peaks"),
+    ]
+
     public static let builtins: [WallpaperItem] =
         [builtinAurora, builtinGradientGrid]
         + galleryDefs.map { def in
+            WallpaperItem(
+                id: UUID(uuidString: def.uuid)!,
+                kind: .shader, name: def.name, source: "builtin:\(def.slug)",
+                language: .msl, createdAt: .distantPast
+            )
+        }
+        + galleryDefsApple.map { def in
             WallpaperItem(
                 id: UUID(uuidString: def.uuid)!,
                 kind: .shader, name: def.name, source: "builtin:\(def.slug)",
