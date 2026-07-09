@@ -4,16 +4,23 @@ import Foundation
 ///     // @param speed 0.1 5.0 1.0
 /// (name, min, max, default). Values are injected as `#define name value`
 /// at compile time — no uniform plumbing, identical for GLSL and MSL.
-struct ShaderParam: Identifiable, Equatable {
-    var name: String
-    var min: Double
-    var max: Double
-    var value: Double
-    var id: String { name }
+public struct ShaderParam: Identifiable, Equatable {
+    public var name: String
+    public var min: Double
+    public var max: Double
+    public var value: Double
+    public var id: String { name }
 
-    static let pragmaPrefix = "// @param "
+    public init(name: String, min: Double, max: Double, value: Double) {
+        self.name = name
+        self.min = min
+        self.max = max
+        self.value = value
+    }
 
-    static func parse(from source: String) -> [ShaderParam] {
+    public static let pragmaPrefix = "// @param "
+
+    public static func parse(from source: String) -> [ShaderParam] {
         source.split(separator: "\n").compactMap { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.hasPrefix(pragmaPrefix) else { return nil }
@@ -30,7 +37,7 @@ struct ShaderParam: Identifiable, Equatable {
     }
 
     /// `#define` block prepended to the user source at compile time.
-    static func defineBlock(_ params: [ShaderParam]) -> String {
+    public static func defineBlock(_ params: [ShaderParam]) -> String {
         guard !params.isEmpty else { return "" }
         return params
             .map { "#define \($0.name) (\(String(format: "%.6f", $0.value)))" }
@@ -39,7 +46,7 @@ struct ShaderParam: Identifiable, Equatable {
 
     /// Rewrite pragma default values in the source (used on save so the
     /// slider positions persist).
-    static func updatingDefaults(in source: String, params: [ShaderParam]) -> String {
+    public static func updatingDefaults(in source: String, params: [ShaderParam]) -> String {
         let byName = Dictionary(uniqueKeysWithValues: params.map { ($0.name, $0) })
         return source.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             let trimmed = line.trimmingCharacters(in: .whitespaces)

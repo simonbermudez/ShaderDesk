@@ -332,6 +332,26 @@ if let device = MTLCreateSystemDefaultDevice() {
         try buildPipeline(.spanDiagnostic, device: device)
     })
 
+    checks.append(Check(name: "builtin gradient grid: params inject, renders, animates") {
+        // Same path ProgramResolver takes for builtins: parse pragmas → defines.
+        let source = BuiltinShaders.gradientGridFragment
+        let params = ShaderParam.parse(from: source)
+        try expect(params.map(\.name).sorted() == ["density", "gap", "hue", "rounding", "speed"],
+                   "params parsed: \(params.map(\.name))")
+        let program = FragmentProgram(msl: ShaderParam.defineBlock(params) + source)
+        let a = try OffscreenRenderer.render(program, width: 320, height: 200, time: 1, device: device)
+        let b = try OffscreenRenderer.render(program, width: 320, height: 200, time: 4, device: device)
+        var lumaSum = 0.0
+        var diff = 0
+        for i in stride(from: 0, to: a.bgra.count, by: 4) {
+            lumaSum += Double(a.bgra[i]) + Double(a.bgra[i+1]) + Double(a.bgra[i+2])
+            if abs(Int(a.bgra[i]) - Int(b.bgra[i])) > 10 { diff += 1 }
+        }
+        let meanLuma = lumaSum / Double(a.bgra.count / 4 * 3)
+        try expect(meanLuma > 20, "too dark: \(meanLuma)")
+        try expect(diff > a.bgra.count / 4 / 20, "does not animate (\(diff) px changed)")
+    })
+
     checks.append(Check(name: "diagnostics: error reports correct user line") {
         // Error is on line 3 of the user source ("vec3 c = ..." bad assignment).
         let bad = """

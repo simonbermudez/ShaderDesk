@@ -93,6 +93,12 @@ public final class ShaderRenderer: NSObject, WallpaperRenderer {
     }
 
     public func setPaused(_ paused: Bool) {
+        // A renderer paused before its first frame would sit black until
+        // resumed (visible for a moment when its display is uncovered) —
+        // render one frame first so pause always freezes real content.
+        if paused, frameIndex == 0, let view = mtkView, pipelineState != nil {
+            view.draw()
+        }
         mtkView?.isPaused = paused
     }
 

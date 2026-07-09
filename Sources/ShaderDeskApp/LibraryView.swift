@@ -212,6 +212,9 @@ struct WallpaperCard: View {
             if item.kind == .shader && !item.isBuiltin {
                 Button("Edit Shader…") { openWindow(id: "editor", value: item.id) }
             }
+            if item.kind == .shader {
+                Button("Duplicate as Editable Copy") { duplicateForEditing() }
+            }
             Button("Set for All Displays") { store.assignments.globalItem = item.id }
             if item.kind == .image {
                 Button("Set via System (persists after quit)") { setViaSystem() }
@@ -230,6 +233,24 @@ struct WallpaperCard: View {
             }
         }
         .onTapGesture(count: 2) { store.assignments.globalItem = item.id }
+    }
+
+    /// Copy a shader (builtin or stored) into an editable library item and open
+    /// it in the editor — the path for tweaking builtin @param sliders.
+    private func duplicateForEditing() {
+        let source: String
+        let language: ShaderLanguage
+        if let builtin = ProgramResolver.builtinSource(for: item) {
+            (source, language) = builtin
+        } else if let text = try? String(contentsOf: store.shaderSourceURL(for: item), encoding: .utf8) {
+            source = text
+            language = item.language ?? .shadertoy
+        } else {
+            return
+        }
+        if let copy = try? store.importShader(name: "\(item.name) Copy", source: source, language: language) {
+            openWindow(id: "editor", value: copy.id)
+        }
     }
 
     /// Set this image as the real macOS desktop picture on every screen via

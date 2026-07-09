@@ -52,7 +52,14 @@ public struct WallpaperItem: Codable, Sendable, Identifiable, Equatable, Hashabl
         kind: .shader, name: "Span Diagnostic", source: "builtin:span-diagnostic", language: .msl,
         createdAt: .distantPast
     )
-    public static let builtins: [WallpaperItem] = [builtinAurora, builtinSpanDiagnostic]
+    public static let builtinGradientGrid = WallpaperItem(
+        id: UUID(uuidString: "B0000000-0000-0000-0000-000000000003")!,
+        kind: .shader, name: "Gradient Grid", source: "builtin:gradient-grid", language: .msl,
+        createdAt: .distantPast
+    )
+    public static let builtins: [WallpaperItem] = [
+        builtinAurora, builtinGradientGrid, builtinSpanDiagnostic,
+    ]
 }
 
 /// How wallpapers map onto displays.

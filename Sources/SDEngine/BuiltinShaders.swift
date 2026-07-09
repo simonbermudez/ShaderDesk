@@ -73,6 +73,65 @@ public enum BuiltinShaders {
     }
     """
 
+    /// Gradient Grid: rounded tiles sampling a slowly flowing pastel gradient
+    /// field (in the style of shaders.com's gradient-grid effects; original
+    /// implementation). Canvas-space, so tiles run seamlessly across displays.
+    /// The @param pragmas surface as sliders when duplicated into the editor.
+    public static let gradientGridFragment = """
+    // @param speed 0.0 3.0 0.8
+    // @param density 4.0 32.0 12.0
+    // @param gap 0.02 0.4 0.14
+    // @param rounding 0.0 1.0 0.55
+    // @param hue 0.0 1.0 0.62
+
+    static inline float sd_gg_hash(float2 p) {
+        return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+    }
+
+    static inline float sd_gg_rounded_box(float2 p, float2 b, float r) {
+        float2 q = abs(p) - b + r;
+        return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    }
+
+    fragment float4 sd_fragment_main(SDVertexOut in [[stage_in]],
+                                     constant SDUniforms& u [[buffer(0)]]) {
+        float2 c = sd_canvas_coord(in.position, u);
+        float t = u.time.x * speed;
+
+        // Square tiles sized against canvas height; grid-local coordinates.
+        float cell = u.canvas.y / density;
+        float2 gv = c / cell;
+        float2 id = floor(gv);
+        float2 f = fract(gv) - 0.5;
+
+        // Flowing gradient field, sampled at the tile center so each tile is a
+        // flat swatch of a larger drifting mesh gradient.
+        float2 pc = (id + 0.5) * cell / u.canvas.y;
+        float w = sin(pc.x * 1.9 + t * 0.60)
+                + sin(pc.y * 1.5 - t * 0.45 + sin(pc.x * 1.1 + t * 0.30))
+                + sin((pc.x + pc.y) * 1.3 + t * 0.75);
+        w *= 0.1666;
+
+        // Analogous pastel palette drifting around the base hue.
+        float3 col = 0.5 + 0.5 * cos(6.2831853 * (hue + w * 0.35 + float3(0.00, 0.09, 0.18)));
+        col = mix(col, float3(0.92), 0.25);
+        // Per-tile shimmer, phase-offset by a hash so tiles never pulse in sync.
+        col *= 0.94 + 0.06 * sin(t * 1.3 + sd_gg_hash(id) * 6.2831853);
+        // Soft top-lit shading within each tile.
+        col *= 1.0 - (f.y + 0.5) * 0.10;
+
+        // Rounded-tile mask with derivative-based anti-aliasing.
+        float halfSize = 0.5 - gap * 0.5;
+        float r = rounding * halfSize * 0.9;
+        float d = sd_gg_rounded_box(f, float2(halfSize, halfSize), r);
+        float aa = fwidth(d) + 1e-4;
+        float mask = smoothstep(aa, -aa, d);
+
+        float3 bg = col * 0.16 + float3(0.02, 0.02, 0.035);
+        return float4(mix(bg, col, mask), 1.0);
+    }
+    """
+
     /// Spanned-mode diagnostic: diagonal gradient plus a circle orbiting the
     /// canvas center. Any seam or time offset at a bezel is immediately visible.
     public static let spanDiagnosticFragment = """
