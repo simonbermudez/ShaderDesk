@@ -5,69 +5,63 @@ import SDEngine
 import SDShaderCompiler
 
 /// The conductor: owns one desktop window + renderer per display, reconciles
-/// them against topology changes, and applies the multi-display mode.
+/// them against topology changes, and renders whatever the library's
+/// assignments say each display should show.
 @MainActor
 final class EngineController: ObservableObject {
     @Published private(set) var isRunning = false
+    @Published private(set) var isPaused = false
     @Published private(set) var lastError: String?
-    @Published private(set) var screenCount = 0
+    @Published private(set) var topology = ScreenTopology(screens: [])
 
-    @Published var mode: MultiDisplayMode = .spanned {
-        didSet { if isRunning { applyViewports() } }
-    }
-    /// Renders the bezel-crossing diagnostic pattern instead of the default shader.
-    @Published var useDiagnosticShader = false {
-        didSet {
-            currentProgram = useDiagnosticShader ? .spanDiagnostic : .default
-        }
-    }
-
-    /// The shader every display renders (per-display assignments arrive in Phase 4).
-    @Published var currentProgram: FragmentProgram = .default {
-        didSet { if isRunning { recompileAll() } }
-    }
+    let store: LibraryStore
 
     private struct DisplayUnit {
         let window: DesktopWindow
         let renderer: ShaderRenderer
+        var itemID: UUID?
     }
 
     private let clock = RenderClock()
     private var units: [String: DisplayUnit] = [:]
-    private var topology = ScreenTopology(screens: [])
     private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
+    private var storeSink: AnyCancellable?
+    /// Compiled program cache keyed by item id (translation isn't free).
+    private var programCache: [UUID: FragmentProgram] = [:]
 
-    init() {
-        // Dev flags: --diagnostic renders the bezel-crossing pattern;
-        // --shadertoy <file.glsl> translates and renders a ShaderToy shader.
+    init(store: LibraryStore) {
+        self.store = store
+
+        // Dev flag: --shadertoy <file.glsl> imports and assigns a ShaderToy shader.
         let arguments = ProcessInfo.processInfo.arguments
-        if arguments.contains("--diagnostic") {
-            useDiagnosticShader = true
-            currentProgram = .spanDiagnostic
-        }
         if let flagIndex = arguments.firstIndex(of: "--shadertoy"), flagIndex + 1 < arguments.count {
             do {
-                let glsl = try String(contentsOfFile: arguments[flagIndex + 1], encoding: .utf8)
-                let translated = try ShaderToyTranslator.translate(glsl)
-                currentProgram = FragmentProgram(
-                    librarySource: translated.mslSource,
-                    functionName: translated.functionName
-                )
+                let path = arguments[flagIndex + 1]
+                let glsl = try String(contentsOfFile: path, encoding: .utf8)
+                let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+                let item = try store.importShader(name: name, source: glsl, language: .shadertoy)
+                store.assignments.globalItem = item.id
             } catch {
                 lastError = error.localizedDescription
             }
         }
+
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
-            object: nil,
-            queue: .main
+            object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.assertPlacement()
-            }
+            MainActor.assumeIsolated { self?.assertPlacement() }
         }
+
+        // Re-render when assignments change (drop the first replay).
+        storeSink = store.$assignments
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.applyAssignments() }
     }
+
+    // MARK: - Lifecycle
 
     func start() {
         guard !isRunning else { return }
@@ -87,17 +81,22 @@ final class EngineController: ObservableObject {
         }
         units = [:]
         topology = ScreenTopology(screens: [])
-        screenCount = 0
         isRunning = false
     }
 
-    /// Diff the new topology against live windows: tear down removed displays,
-    /// create added ones, resize moved ones — then recompute every viewport
-    /// (spanned canvases change whenever any display does).
+    func setPaused(_ paused: Bool) {
+        isPaused = paused
+        paused ? clock.pause() : clock.resume()
+        for unit in units.values {
+            unit.renderer.setPaused(paused)
+        }
+    }
+
+    // MARK: - Reconciliation
+
     private func reconcile(_ newTopology: ScreenTopology) {
         guard isRunning else { return }
         topology = newTopology
-        screenCount = newTopology.screens.count
         let alive = Set(newTopology.screens.map(\.id))
 
         for (id, unit) in units where !alive.contains(id) {
@@ -115,37 +114,89 @@ final class EngineController: ObservableObject {
                 do {
                     let window = DesktopWindow(screenFrame: screen.frame)
                     let renderer = try ShaderRenderer(clock: clock)
-                    try renderer.compile(currentProgram)
                     renderer.attach(to: window.contentView!)
+                    renderer.setPaused(isPaused)
                     window.assertDesktopPlacement()
-                    units[screen.id] = DisplayUnit(window: window, renderer: renderer)
+                    units[screen.id] = DisplayUnit(window: window, renderer: renderer, itemID: nil)
                 } catch {
                     lastError = error.localizedDescription
                 }
             }
         }
 
-        applyViewports()
+        applyAssignments()
         assertPlacement()
     }
 
-    private func applyViewports() {
-        let viewports = CanvasLayout.viewports(for: topology, mode: mode)
-        for (id, unit) in units {
-            if let viewport = viewports[id] {
+    /// Give every display the program its assignment resolves to, and the
+    /// viewport for the current mode.
+    private func applyAssignments() {
+        guard isRunning else { return }
+        let viewports = CanvasLayout.viewports(for: topology, mode: store.assignments.mode)
+        lastError = nil
+
+        for (displayID, var unit) in units {
+            let itemID = store.assignments.item(forDisplay: displayID)
+                ?? WallpaperItem.builtinAurora.id
+            if unit.itemID != itemID {
+                do {
+                    try unit.renderer.compile(program(for: itemID))
+                    unit.itemID = itemID
+                    units[displayID] = unit
+                } catch {
+                    lastError = error.localizedDescription
+                }
+            }
+            if let viewport = viewports[displayID] {
                 unit.renderer.update(viewport: viewport)
             }
         }
     }
 
-    private func recompileAll() {
-        for unit in units.values {
-            do {
-                try unit.renderer.compile(currentProgram)
-            } catch {
-                lastError = error.localizedDescription
-            }
+    private func program(for itemID: UUID) throws -> FragmentProgram {
+        if let cached = programCache[itemID] { return cached }
+        guard let item = store.item(withID: itemID) else {
+            throw ShaderCompileError(diagnostics: [], log: "Wallpaper not found in library")
         }
+        let program = try resolveProgram(item)
+        programCache[itemID] = program
+        return program
+    }
+
+    private func resolveProgram(_ item: WallpaperItem) throws -> FragmentProgram {
+        switch item.source {
+        case "builtin:aurora":
+            return .default
+        case "builtin:span-diagnostic":
+            return .spanDiagnostic
+        default:
+            break
+        }
+        guard item.kind == .shader else {
+            // Video/image/web renderers arrive in Phase 7; shaders only for now.
+            throw ShaderCompileError(
+                diagnostics: [],
+                log: "\(item.kind.rawValue) wallpapers aren't supported yet"
+            )
+        }
+        let source = try String(contentsOf: store.shaderSourceURL(for: item), encoding: .utf8)
+        switch item.language ?? .shadertoy {
+        case .shadertoy:
+            let out = try ShaderToyTranslator.translate(source)
+            return FragmentProgram(librarySource: out.mslSource, functionName: out.functionName)
+        case .msl:
+            return FragmentProgram(msl: source)
+        }
+    }
+
+    /// Called when a shader item's source changed (editor save): recompile users.
+    func invalidateProgram(for itemID: UUID) {
+        programCache.removeValue(forKey: itemID)
+        for (displayID, var unit) in units where unit.itemID == itemID {
+            unit.itemID = nil
+            units[displayID] = unit
+        }
+        applyAssignments()
     }
 
     private func assertPlacement() {

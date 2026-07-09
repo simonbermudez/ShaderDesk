@@ -83,6 +83,33 @@ checks.append(Check(name: "Topology sorts screens stably left-to-right") {
     try expect(vp["L"]!.displayIndex == 0 && vp["R"]!.displayIndex == 1, "indices")
 })
 
+// MARK: - Library persistence
+
+checks.append(Check(name: "LibraryStore round-trips items, assignments, settings") {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sd-selftest-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let store = LibraryStore(rootURL: root)
+    let item = try store.importShader(name: "Test", source: "void mainImage(){}", language: .shadertoy)
+    store.assignments.mode = .independent
+    store.assignments.perDisplay["display-1"] = item.id
+    store.settings.targetFPS = 30
+
+    let reloaded = LibraryStore(rootURL: root)
+    try expect(reloaded.item(withID: item.id)?.name == "Test", "item lost")
+    try expect(reloaded.item(withID: WallpaperItem.builtinAurora.id) != nil, "builtin missing")
+    try expect(reloaded.assignments.mode == .independent, "mode lost")
+    try expect(reloaded.assignments.perDisplay["display-1"] == item.id, "assignment lost")
+    try expect(reloaded.settings.targetFPS == 30, "settings lost")
+    let source = try String(contentsOf: reloaded.shaderSourceURL(for: item), encoding: .utf8)
+    try expect(source == "void mainImage(){}", "shader source lost")
+
+    reloaded.remove(item)
+    try expect(reloaded.item(withID: item.id) == nil, "remove failed")
+    try expect(reloaded.assignments.perDisplay.isEmpty, "dangling assignment after remove")
+})
+
 // MARK: - Shader translation corpus
 
 /// Translate + Metal-compile + build a render pipeline: the full path a pasted

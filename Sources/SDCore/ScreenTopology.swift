@@ -8,12 +8,14 @@ public struct ScreenInfo: Equatable, Sendable, Identifiable {
     public var displayID: UInt32
     public var frame: CGRect
     public var scale: CGFloat
+    public var name: String
 
-    public init(id: String, displayID: UInt32, frame: CGRect, scale: CGFloat) {
+    public init(id: String, displayID: UInt32, frame: CGRect, scale: CGFloat, name: String = "") {
         self.id = id
         self.displayID = displayID
         self.frame = frame
         self.scale = scale
+        self.name = name
     }
 
     public var pixelSize: SIMD2<Float> {

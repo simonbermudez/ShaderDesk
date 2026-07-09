@@ -40,7 +40,8 @@ final class DisplayObserver {
                 id: DisplayIdentity.uuidString(for: displayID),
                 displayID: displayID,
                 frame: screen.frame,
-                scale: screen.backingScaleFactor
+                scale: screen.backingScaleFactor,
+                name: screen.localizedName
             )
         }
         return ScreenTopology(screens: screens)

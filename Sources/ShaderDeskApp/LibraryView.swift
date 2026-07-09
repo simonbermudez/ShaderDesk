@@ -1,0 +1,173 @@
+import SwiftUI
+import SDCore
+import SDShaderCompiler
+import UniformTypeIdentifiers
+
+/// The wallpaper library: grid of items with import and assignment actions.
+struct LibraryView: View {
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var engine: EngineController
+    @State private var importError: String?
+
+    private let columns = [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: 16)]
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, spacing: 16) {
+                ForEach(store.items) { item in
+                    WallpaperCard(item: item)
+                }
+            }
+            .padding()
+        }
+        .navigationTitle("Wallpapers")
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Button("Import Shader File…") { importShaderFile() }
+                    Button("New Shader from Clipboard (GLSL)") { importClipboard() }
+                } label: {
+                    Label("Import", systemImage: "plus")
+                }
+            }
+        }
+        .alert("Import Failed", isPresented: .init(
+            get: { importError != nil },
+            set: { if !$0 { importError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importError ?? "")
+        }
+    }
+
+    private func importShaderFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [
+            UTType(filenameExtension: "glsl") ?? .sourceCode,
+            UTType(filenameExtension: "frag") ?? .sourceCode,
+            UTType(filenameExtension: "metal") ?? .sourceCode,
+        ]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            do {
+                let source = try String(contentsOf: url, encoding: .utf8)
+                let language: ShaderLanguage = url.pathExtension == "metal" ? .msl : .shadertoy
+                try validate(source: source, language: language)
+                try store.importShader(
+                    name: url.deletingPathExtension().lastPathComponent,
+                    source: source,
+                    language: language
+                )
+            } catch {
+                importError = "\(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func importClipboard() {
+        guard let source = NSPasteboard.general.string(forType: .string),
+              !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            importError = "Clipboard has no text."
+            return
+        }
+        do {
+            try validate(source: source, language: .shadertoy)
+            try store.importShader(name: "Pasted Shader", source: source, language: .shadertoy)
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
+    /// Reject broken shaders at import with the translator's diagnostics.
+    private func validate(source: String, language: ShaderLanguage) throws {
+        if language == .shadertoy {
+            _ = try ShaderToyTranslator.translate(source)
+        }
+        // MSL is validated on first compile against the device.
+    }
+}
+
+struct WallpaperCard: View {
+    let item: WallpaperItem
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var engine: EngineController
+
+    private var isActive: Bool {
+        store.assignments.globalItem == item.id
+            || store.assignments.perDisplay.values.contains(item.id)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(height: 100)
+                .overlay {
+                    Image(systemName: icon)
+                        .font(.system(size: 28))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .overlay(alignment: .topTrailing) {
+                    if isActive {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.white, .green)
+                            .padding(6)
+                    }
+                }
+
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(item.name).fontWeight(.medium).lineLimit(1)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+        }
+        .padding(10)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+        .contextMenu {
+            Button("Set for All Displays") { store.assignments.globalItem = item.id }
+            Menu("Set for Display") {
+                ForEach(engine.topology.screens) { screen in
+                    Button(screen.name.isEmpty ? screen.id : screen.name) {
+                        store.assignments.perDisplay[screen.id] = item.id
+                        store.assignments.mode = .independent
+                    }
+                }
+            }
+            if !item.isBuiltin {
+                Divider()
+                Button("Delete", role: .destructive) { store.remove(item) }
+            }
+        }
+        .onTapGesture(count: 2) { store.assignments.globalItem = item.id }
+    }
+
+    private var icon: String {
+        switch item.kind {
+        case .shader: "sparkles"
+        case .video: "film"
+        case .image: "photo"
+        case .web: "globe"
+        }
+    }
+
+    private var subtitle: String {
+        switch item.kind {
+        case .shader: item.language == .msl ? "Metal shader" : "ShaderToy shader"
+        case .video: "Video"
+        case .image: "Image"
+        case .web: "Web page"
+        }
+    }
+
+    private var gradient: [Color] {
+        // Deterministic per-item placeholder colors until thumbnails (Phase 6).
+        let seed = abs(item.id.hashValue)
+        let hue = Double(seed % 360) / 360.0
+        return [Color(hue: hue, saturation: 0.7, brightness: 0.5),
+                Color(hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.8, brightness: 0.25)]
+    }
+}

@@ -3,55 +3,135 @@ import SDCore
 
 @main
 struct ShaderDeskApp: App {
-    @StateObject private var engine = EngineController()
+    @StateObject private var engine: EngineController
+    @StateObject private var store: LibraryStore
+
+    init() {
+        let store = LibraryStore()
+        _store = StateObject(wrappedValue: store)
+        _engine = StateObject(wrappedValue: EngineController(store: store))
+    }
 
     var body: some Scene {
         Window("ShaderDesk", id: "main") {
-            ContentView()
+            MainWindow()
                 .environmentObject(engine)
+                .environmentObject(store)
+                .task {
+                    if store.settings.startEngineOnLaunch {
+                        engine.start()
+                    }
+                }
         }
-        .windowResizability(.contentSize)
+
+        MenuBarExtra("ShaderDesk", systemImage: "sparkles.tv") {
+            MenuBarContent()
+                .environmentObject(engine)
+                .environmentObject(store)
+        }
     }
 }
 
-struct ContentView: View {
+struct MainWindow: View {
+    enum Section: String, CaseIterable, Identifiable {
+        case wallpapers = "Wallpapers"
+        case displays = "Displays"
+        case settings = "Settings"
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .wallpapers: "photo.on.rectangle.angled"
+            case .displays: "display.2"
+            case .settings: "gearshape"
+            }
+        }
+    }
+
+    @State private var selection: Section = .wallpapers
     @EnvironmentObject private var engine: EngineController
 
     var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "sparkles.tv")
-                .font(.system(size: 40))
-                .foregroundStyle(.tint)
-            Text("ShaderDesk")
-                .font(.title.bold())
-            Text(engine.isRunning
-                 ? "Shader wallpaper is running on \(engine.screenCount) display\(engine.screenCount == 1 ? "" : "s")."
-                 : "Wallpaper engine is stopped.")
-                .foregroundStyle(.secondary)
-
-            Picker("Mode", selection: $engine.mode) {
-                Text("Cloned").tag(MultiDisplayMode.cloned)
-                Text("Per Display").tag(MultiDisplayMode.independent)
-                Text("Spanned").tag(MultiDisplayMode.spanned)
+        NavigationSplitView {
+            List(Section.allCases, selection: $selection) { section in
+                Label(section.rawValue, systemImage: section.icon).tag(section)
             }
-            .pickerStyle(.segmented)
-
-            Toggle("Span diagnostic pattern", isOn: $engine.useDiagnosticShader)
-                .toggleStyle(.checkbox)
-
-            if let error = engine.lastError {
-                Text(error)
-                    .font(.callout)
-                    .foregroundStyle(.red)
+            .navigationSplitViewColumnWidth(min: 180, ideal: 200)
+        } detail: {
+            switch selection {
+            case .wallpapers: LibraryView()
+            case .displays: DisplaysView()
+            case .settings: SettingsView()
             }
-
-            Button(engine.isRunning ? "Stop Wallpaper" : "Start Wallpaper") {
-                engine.isRunning ? engine.stop() : engine.start()
-            }
-            .keyboardShortcut(.defaultAction)
         }
-        .padding(32)
-        .frame(minWidth: 360)
-        .task { engine.start() }
+        .frame(minWidth: 720, minHeight: 480)
+        .toolbar {
+            ToolbarItem(placement: .status) {
+                if let error = engine.lastError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .lineLimit(1)
+                        .help(error)
+                }
+            }
+            ToolbarItem {
+                Button {
+                    engine.isRunning ? engine.stop() : engine.start()
+                } label: {
+                    Label(engine.isRunning ? "Stop" : "Start",
+                          systemImage: engine.isRunning ? "stop.fill" : "play.fill")
+                }
+                .help(engine.isRunning ? "Stop the wallpaper engine" : "Start the wallpaper engine")
+            }
+        }
+    }
+}
+
+struct MenuBarContent: View {
+    @EnvironmentObject private var engine: EngineController
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if engine.isRunning {
+            Button(engine.isPaused ? "Resume" : "Pause") {
+                engine.setPaused(!engine.isPaused)
+            }
+            .keyboardShortcut("p")
+            Button("Stop Wallpaper") { engine.stop() }
+        } else {
+            Button("Start Wallpaper") { engine.start() }
+                .keyboardShortcut("s")
+        }
+
+        Divider()
+
+        Picker("Mode", selection: $store.assignments.mode) {
+            Text("Cloned").tag(MultiDisplayMode.cloned)
+            Text("Per Display").tag(MultiDisplayMode.independent)
+            Text("Spanned").tag(MultiDisplayMode.spanned)
+        }
+
+        Menu("Wallpaper") {
+            ForEach(store.items.filter { $0.kind == .shader }) { item in
+                Button {
+                    store.assignments.globalItem = item.id
+                } label: {
+                    if store.assignments.globalItem == item.id {
+                        Label(item.name, systemImage: "checkmark")
+                    } else {
+                        Text(item.name)
+                    }
+                }
+            }
+        }
+
+        Divider()
+
+        Button("Open ShaderDesk…") {
+            NSApp.activate(ignoringOtherApps: true)
+            openWindow(id: "main")
+        }
+        Button("Quit ShaderDesk") { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
     }
 }
