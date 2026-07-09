@@ -83,6 +83,45 @@ checks.append(Check(name: "Topology sorts screens stably left-to-right") {
     try expect(vp["L"]!.displayIndex == 0 && vp["R"]!.displayIndex == 1, "indices")
 })
 
+// MARK: - Power policy
+
+checks.append(Check(name: "PowerPolicy: AC full speed, battery throttles") {
+    let settings = PowerSettings()
+    let ac = PowerPolicy.directive(state: PowerState(onBattery: false),
+                                   occluded: false, settings: settings)
+    try expect(!ac.paused && ac.fps == 60 && ac.scale == 1, "AC directive wrong: \(ac)")
+
+    let battery = PowerPolicy.directive(
+        state: PowerState(onBattery: true, batteryFraction: 0.8),
+        occluded: false, settings: settings)
+    try expect(!battery.paused && battery.fps == 30 && battery.scale == 0.5, "battery wrong: \(battery)")
+})
+
+checks.append(Check(name: "PowerPolicy: hard pauses take priority") {
+    let s = PowerSettings()
+    try expect(PowerPolicy.directive(state: PowerState(screenLocked: true), occluded: false, settings: s).paused,
+               "lock should pause")
+    try expect(PowerPolicy.directive(state: PowerState(screensAsleep: true), occluded: false, settings: s).paused,
+               "sleep should pause")
+    try expect(PowerPolicy.directive(state: PowerState(lowPowerMode: true), occluded: false, settings: s).paused,
+               "low power should pause")
+    try expect(PowerPolicy.directive(state: PowerState(), occluded: true, settings: s).paused,
+               "occlusion should pause")
+    try expect(PowerPolicy.directive(
+        state: PowerState(onBattery: true, batteryFraction: 0.1), occluded: false, settings: s).paused,
+        "low battery should pause")
+})
+
+checks.append(Check(name: "PowerPolicy: respects disabled toggles") {
+    var s = PowerSettings()
+    s.pauseWhenOccluded = false
+    try expect(!PowerPolicy.directive(state: PowerState(), occluded: true, settings: s).paused,
+               "occlusion pause disabled but still paused")
+    s.pauseOnLowPower = false
+    try expect(!PowerPolicy.directive(state: PowerState(lowPowerMode: true), occluded: false, settings: s).paused,
+               "low-power pause disabled but still paused")
+})
+
 // MARK: - Library persistence
 
 checks.append(Check(name: "LibraryStore round-trips items, assignments, settings") {

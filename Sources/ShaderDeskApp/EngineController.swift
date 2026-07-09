@@ -23,6 +23,7 @@ final class EngineController: ObservableObject {
         /// The item currently rendered, and whether the renderer type matches it.
         var itemID: UUID?
         var kind: WallpaperKind?
+        var occluded = false
 
         init(window: DesktopWindow) { self.window = window }
     }
@@ -31,6 +32,9 @@ final class EngineController: ObservableObject {
     private var units: [String: DisplayUnit] = [:]
     /// Shared looping player for spanned video, keyed by item id.
     private var sharedVideoPlayers: [UUID: AVQueuePlayer] = [:]
+    private let powerMonitor = PowerMonitor()
+    private let occlusionMonitor = OcclusionMonitor()
+    private var powerSink: AnyCancellable?
     private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
     private var storeSinks: Set<AnyCancellable> = []
@@ -79,7 +83,29 @@ final class EngineController: ObservableObject {
             .store(in: &storeSinks)
 
         playlistScheduler = PlaylistScheduler(store: store)
+
+        // Recompute render directives whenever power state or settings change.
+        powerSink = powerMonitor.$state
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.applyPowerDirectives() }
+        store.$settings
+            .dropFirst()
+            .removeDuplicates()
+            .sink { [weak self] _ in self?.applyPowerDirectives() }
+            .store(in: &storeSinks)
+
+        occlusionMonitor.onChange = { [weak self] occludedIDs in
+            guard let self else { return }
+            var changed = false
+            for (id, unit) in self.units {
+                let occluded = occludedIDs.contains(id)
+                if unit.occluded != occluded { unit.occluded = occluded; changed = true }
+            }
+            if changed { self.applyPowerDirectives() }
+        }
     }
+
+    var currentPowerState: PowerState { powerMonitor.state }
 
     func nextWallpaper() {
         playlistScheduler?.advanceAssigned()
@@ -109,12 +135,37 @@ final class EngineController: ObservableObject {
         isRunning = false
     }
 
+    /// Manual pause from the menu bar overrides the power policy.
     func setPaused(_ paused: Bool) {
         isPaused = paused
-        paused ? clock.pause() : clock.resume()
+        applyPowerDirectives()
+    }
+
+    /// Apply the power policy to every display. The shared clock is paused only
+    /// when every display is paused, so one occluded display doesn't freeze
+    /// animation on the others.
+    private func applyPowerDirectives() {
+        guard isRunning else { return }
+        var settings = store.settings.power
+        settings.acFPS = store.settings.targetFPS
+        let state = powerMonitor.state
+
+        var allPaused = true
         for unit in units.values {
-            unit.renderer?.setPaused(paused)
+            let directive: RenderDirective
+            if isPaused {
+                directive = RenderDirective(paused: true, fps: 1, scale: 1)
+            } else {
+                directive = PowerPolicy.directive(
+                    state: state, occluded: unit.occluded, settings: settings
+                )
+            }
+            unit.renderer?.setPaused(directive.paused)
+            unit.renderer?.setTargetFPS(directive.fps)
+            unit.renderer?.setContentScale(directive.scale * unit.window.backingScaleFactor)
+            allPaused = allPaused && directive.paused
         }
+        allPaused ? clock.pause() : clock.resume()
     }
 
     // MARK: - Reconciliation
@@ -142,7 +193,9 @@ final class EngineController: ObservableObject {
             }
         }
 
+        occlusionMonitor.updateTopology(newTopology)
         applyAssignments()
+        applyPowerDirectives()
         assertPlacement()
     }
 
@@ -182,6 +235,8 @@ final class EngineController: ObservableObject {
                 unit.renderer?.update(viewport: viewport)
             }
         }
+        // Newly built renderers need their power directive (fps/scale/pause).
+        applyPowerDirectives()
     }
 
     /// Build the right renderer for an item's kind.

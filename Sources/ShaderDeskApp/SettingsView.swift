@@ -23,14 +23,27 @@ struct SettingsView: View {
             }
 
             Section("Performance") {
-                Picker("Target frame rate", selection: $store.settings.targetFPS) {
+                Picker("Target frame rate (on power)", selection: $store.settings.targetFPS) {
                     Text("30 fps").tag(30)
                     Text("60 fps").tag(60)
                     Text("120 fps").tag(120)
                 }
-                Text("Battery and fullscreen power saving arrive in a later phase.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            }
+
+            Section("Power Saving") {
+                Toggle("Pause when a fullscreen app covers the display",
+                       isOn: $store.settings.power.pauseWhenOccluded)
+                Toggle("Pause in Low Power Mode", isOn: $store.settings.power.pauseOnLowPower)
+                Toggle("Reduce resolution on battery", isOn: $store.settings.power.retinaHalfOnBattery)
+                Picker("Frame rate on battery", selection: $store.settings.power.batteryFPS) {
+                    Text("15 fps").tag(15)
+                    Text("30 fps").tag(30)
+                    Text("60 fps").tag(60)
+                }
+                LabeledContent("Pause below battery") {
+                    Text("\(Int(store.settings.power.lowBatteryPauseThreshold * 100))%")
+                }
+                Slider(value: $store.settings.power.lowBatteryPauseThreshold, in: 0...0.5, step: 0.05)
             }
         }
         .formStyle(.grouped)
