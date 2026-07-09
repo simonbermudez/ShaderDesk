@@ -182,29 +182,7 @@ final class EngineController: ObservableObject {
     }
 
     private func resolveProgram(_ item: WallpaperItem) throws -> FragmentProgram {
-        switch item.source {
-        case "builtin:aurora":
-            return .default
-        case "builtin:span-diagnostic":
-            return .spanDiagnostic
-        default:
-            break
-        }
-        guard item.kind == .shader else {
-            // Video/image/web renderers arrive in Phase 7; shaders only for now.
-            throw ShaderCompileError(
-                diagnostics: [],
-                log: "\(item.kind.rawValue) wallpapers aren't supported yet"
-            )
-        }
-        let source = try String(contentsOf: store.shaderSourceURL(for: item), encoding: .utf8)
-        switch item.language ?? .shadertoy {
-        case .shadertoy:
-            let out = try ShaderToyTranslator.translate(source)
-            return FragmentProgram(librarySource: out.mslSource, functionName: out.functionName)
-        case .msl:
-            return FragmentProgram(msl: source)
-        }
+        try ProgramResolver.program(for: item, store: store)
     }
 
     /// Called when a shader item's source changed (editor save): recompile users.

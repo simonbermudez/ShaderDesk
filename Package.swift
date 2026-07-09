@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ShaderDesk",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v15)],
     targets: [
         // Models, persistence, display identity, power policy. No AppKit-window dependencies.
         .target(name: "SDCore"),

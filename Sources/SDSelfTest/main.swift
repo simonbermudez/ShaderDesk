@@ -110,6 +110,79 @@ checks.append(Check(name: "LibraryStore round-trips items, assignments, settings
     try expect(reloaded.assignments.perDisplay.isEmpty, "dangling assignment after remove")
 })
 
+// MARK: - .shaderdesk documents
+
+checks.append(Check(name: "ShaderDocument round-trips through a package") {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("sd-selftest-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let url = root.appendingPathComponent("Cosmic.shaderdesk")
+    let source = "// @param k 0 1 0.5\nvoid mainImage(out vec4 c, in vec2 f){ c = vec4(k); }"
+    try ShaderDocument.write(name: "Cosmic", source: source, language: .shadertoy,
+                             thumbnailPNG: Data([0x89, 0x50]), to: url)
+
+    let loaded = try ShaderDocument.read(from: url)
+    try expect(loaded.name == "Cosmic", "name lost")
+    try expect(loaded.source == source, "source lost")
+    try expect(loaded.language == .shadertoy, "language lost")
+    try expect(FileManager.default.fileExists(atPath: url.appendingPathComponent("thumbnail.png").path),
+               "thumbnail missing")
+})
+
+// MARK: - Editor preview path (offscreen)
+
+if let device = MTLCreateSystemDefaultDevice() {
+    // Mirror the editor's compile path: parse @param pragmas, inject #defines,
+    // translate, render offscreen. Non-black output + param sensitivity.
+    let template = """
+    // @param speed 0.0 4.0 1.0
+    // @param zoom 0.5 8.0 3.0
+    void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+        vec2 p = (fragCoord - 0.5 * iResolution.xy) / iResolution.y * zoom;
+        float v = sin(p.x + iTime * speed) + sin(p.y);
+        fragColor = vec4(0.5 + 0.5 * cos(v + vec3(0.0, 2.0, 4.0)), 1.0);
+    }
+    """
+
+    func compileWithParams(zoom: Double) throws -> FragmentProgram {
+        let defines = "#define speed (1.000000)\n#define zoom (\(String(format: "%.6f", zoom)))\n"
+        let out = try ShaderToyTranslator.translate(defines + template)
+        return FragmentProgram(librarySource: out.mslSource, functionName: out.functionName)
+    }
+
+    func meanLuma(_ image: OffscreenRenderer.Image) -> Double {
+        var sum = 0.0
+        for i in stride(from: 0, to: image.bgra.count, by: 4) {
+            sum += Double(image.bgra[i]) + Double(image.bgra[i + 1]) + Double(image.bgra[i + 2])
+        }
+        return sum / Double(image.bgra.count / 4 * 3)
+    }
+
+    checks.append(Check(name: "editor preview: valid shader renders non-black") {
+        let program = try compileWithParams(zoom: 3.0)
+        let image = try OffscreenRenderer.render(program, width: 160, height: 100, time: 1.0, device: device)
+        try expect(meanLuma(image) > 8, "output too dark: \(meanLuma(image))")
+    })
+
+    checks.append(Check(name: "editor preview: param slider changes output") {
+        let a = try OffscreenRenderer.render(compileWithParams(zoom: 1.0), width: 160, height: 100, device: device)
+        let b = try OffscreenRenderer.render(compileWithParams(zoom: 8.0), width: 160, height: 100, device: device)
+        var diff = 0
+        for i in 0..<a.bgra.count where abs(Int(a.bgra[i]) - Int(b.bgra[i])) > 12 { diff += 1 }
+        try expect(diff > a.bgra.count / 20, "zoom change barely altered output (\(diff) px)")
+    })
+
+    checks.append(Check(name: "editor preview: time animates output") {
+        let t0 = try OffscreenRenderer.render(compileWithParams(zoom: 3.0), width: 160, height: 100, time: 0, device: device)
+        let t1 = try OffscreenRenderer.render(compileWithParams(zoom: 3.0), width: 160, height: 100, time: 1.5, device: device)
+        var diff = 0
+        for i in 0..<t0.bgra.count where abs(Int(t0.bgra[i]) - Int(t1.bgra[i])) > 12 { diff += 1 }
+        try expect(diff > t0.bgra.count / 20, "time did not animate output (\(diff) px)")
+    })
+}
+
 // MARK: - Playlists
 
 checks.append(Check(name: "Playlist advance, wrap, resolve, persistence") {

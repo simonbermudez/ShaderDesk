@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct ShaderDeskApp: App {
     @StateObject private var engine: EngineController
     @StateObject private var store: LibraryStore
+    @StateObject private var thumbnails: ThumbnailStore
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     init() {
@@ -26,6 +27,7 @@ struct ShaderDeskApp: App {
         let engine = EngineController(store: store)
         _store = StateObject(wrappedValue: store)
         _engine = StateObject(wrappedValue: engine)
+        _thumbnails = StateObject(wrappedValue: ThumbnailStore(store: store))
         AppDelegate.onLaunch = {
             if store.settings.startEngineOnLaunch {
                 engine.start()
@@ -38,6 +40,18 @@ struct ShaderDeskApp: App {
             MainWindow()
                 .environmentObject(engine)
                 .environmentObject(store)
+                .environmentObject(thumbnails)
+        }
+        // State restoration skips re-presenting windows after an unclean exit;
+        // a wallpaper app whose whole UI hangs off this window must force it.
+        .defaultLaunchBehavior(.presented)
+
+        WindowGroup("Shader Editor", id: "editor", for: UUID.self) { $itemID in
+            if let itemID {
+                EditorLauncher(itemID: itemID)
+                    .environmentObject(engine)
+                    .environmentObject(store)
+            }
         }
 
         MenuBarExtra("ShaderDesk", systemImage: "sparkles.tv") {
@@ -67,6 +81,24 @@ struct MainWindow: View {
 
     @State private var selection: Section = .wallpapers
     @EnvironmentObject private var engine: EngineController
+    @EnvironmentObject private var store: LibraryStore
+    @Environment(\.openWindow) private var openWindow
+
+    /// Dev flags: --edit-template / --edit-broken open the editor on a fresh
+    /// template (the broken variant carries a deliberate type error).
+    private func handleEditorDevFlags() {
+        let arguments = ProcessInfo.processInfo.arguments
+        let broken = arguments.contains("--edit-broken")
+        guard broken || arguments.contains("--edit-template") else { return }
+        let source = ShaderTemplates.shadertoy
+            + (broken ? "\n// broken on purpose\nfloat oops = vec2(1.0);\n" : "")
+        if let item = try? store.importShader(
+            name: broken ? "Broken Test" : "Template Test",
+            source: source, language: .shadertoy
+        ) {
+            openWindow(id: "editor", value: item.id)
+        }
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -74,6 +106,7 @@ struct MainWindow: View {
                 Label(section.rawValue, systemImage: section.icon).tag(section)
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
+            .task { handleEditorDevFlags() }
         } detail: {
             switch selection {
             case .wallpapers: LibraryView()
@@ -100,6 +133,30 @@ struct MainWindow: View {
                           systemImage: engine.isRunning ? "stop.fill" : "play.fill")
                 }
                 .help(engine.isRunning ? "Stop the wallpaper engine" : "Start the wallpaper engine")
+            }
+        }
+    }
+}
+
+/// Bridges the editor window's UUID payload to an EditorState (created once).
+struct EditorLauncher: View {
+    let itemID: UUID
+    @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var engine: EngineController
+    @State private var state: EditorState?
+
+    var body: some View {
+        Group {
+            if let state {
+                EditorWindow(state: state)
+            } else {
+                ContentUnavailableView("Shader Not Found", systemImage: "questionmark.circle")
+                    .frame(minWidth: 400, minHeight: 300)
+            }
+        }
+        .onAppear {
+            if state == nil {
+                state = EditorState(itemID: itemID, store: store, engine: engine)
             }
         }
     }

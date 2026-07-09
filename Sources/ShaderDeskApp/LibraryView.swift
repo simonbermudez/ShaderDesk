@@ -24,7 +24,11 @@ struct LibraryView: View {
         .toolbar {
             ToolbarItem {
                 Menu {
+                    Button("New ShaderToy Shader") { newShader(.shadertoy) }
+                    Button("New Metal Shader") { newShader(.msl) }
+                    Divider()
                     Button("Import Shader File…") { importShaderFile() }
+                    Button("Import .shaderdesk…") { importDocument() }
                     Button("New Shader from Clipboard (GLSL)") { importClipboard() }
                 } label: {
                     Label("Import", systemImage: "plus")
@@ -38,6 +42,21 @@ struct LibraryView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(importError ?? "")
+        }
+    }
+
+    @Environment(\.openWindow) private var openWindow
+
+    private func newShader(_ language: ShaderLanguage) {
+        do {
+            let item = try store.importShader(
+                name: language == .msl ? "New Metal Shader" : "New Shader",
+                source: language == .msl ? ShaderTemplates.msl : ShaderTemplates.shadertoy,
+                language: language
+            )
+            openWindow(id: "editor", value: item.id)
+        } catch {
+            importError = error.localizedDescription
         }
     }
 
@@ -60,6 +79,22 @@ struct LibraryView: View {
                     source: source,
                     language: language
                 )
+            } catch {
+                importError = "\(url.lastPathComponent): \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func importDocument() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: ShaderDocument.pathExtension) ?? .package]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            do {
+                let doc = try ShaderDocument.read(from: url)
+                try validate(source: doc.source, language: doc.language)
+                try store.importShader(name: doc.name, source: doc.source, language: doc.language)
             } catch {
                 importError = "\(url.lastPathComponent): \(error.localizedDescription)"
             }
@@ -93,6 +128,8 @@ struct WallpaperCard: View {
     let item: WallpaperItem
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var engine: EngineController
+    @EnvironmentObject private var thumbnails: ThumbnailStore
+    @Environment(\.openWindow) private var openWindow
 
     private var isActive: Bool {
         store.assignments.globalItem == item.id
@@ -105,10 +142,19 @@ struct WallpaperCard: View {
                 .fill(LinearGradient(colors: gradient, startPoint: .topLeading, endPoint: .bottomTrailing))
                 .frame(height: 100)
                 .overlay {
-                    Image(systemName: icon)
-                        .font(.system(size: 28))
-                        .foregroundStyle(.white.opacity(0.85))
+                    if let thumbnail = thumbnails.thumbnail(for: item) {
+                        Image(nsImage: thumbnail)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(height: 100)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    } else {
+                        Image(systemName: icon)
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(alignment: .topTrailing) {
                     if isActive {
                         Image(systemName: "checkmark.circle.fill")
@@ -128,6 +174,9 @@ struct WallpaperCard: View {
         .padding(10)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
         .contextMenu {
+            if item.kind == .shader && !item.isBuiltin {
+                Button("Edit Shader…") { openWindow(id: "editor", value: item.id) }
+            }
             Button("Set for All Displays") { store.assignments.globalItem = item.id }
             Menu("Set for Display") {
                 ForEach(engine.topology.screens) { screen in
