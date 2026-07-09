@@ -8,6 +8,8 @@ struct LibraryView: View {
     @EnvironmentObject private var store: LibraryStore
     @EnvironmentObject private var engine: EngineController
     @State private var importError: String?
+    @State private var showingWebPrompt = false
+    @State private var webURLText = ""
 
     private let columns = [GridItem(.adaptive(minimum: 180, maximum: 240), spacing: 16)]
 
@@ -30,6 +32,10 @@ struct LibraryView: View {
                     Button("Import Shader File…") { importShaderFile() }
                     Button("Import .shaderdesk…") { importDocument() }
                     Button("New Shader from Clipboard (GLSL)") { importClipboard() }
+                    Divider()
+                    Button("Import Video…") { importMedia(.video) }
+                    Button("Import Image…") { importMedia(.image) }
+                    Button("Add Web Wallpaper…") { showingWebPrompt = true }
                 } label: {
                     Label("Import", systemImage: "plus")
                 }
@@ -42,6 +48,35 @@ struct LibraryView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(importError ?? "")
+        }
+        .alert("Add Web Wallpaper", isPresented: $showingWebPrompt) {
+            TextField("https://example.com", text: $webURLText)
+            Button("Add") {
+                let trimmed = webURLText.trimmingCharacters(in: .whitespaces)
+                if let url = URL(string: trimmed), url.scheme != nil {
+                    store.addWebWallpaper(name: url.host ?? "Web Page", url: trimmed)
+                    webURLText = ""
+                } else {
+                    importError = "Enter a full URL including https://"
+                }
+            }
+            Button("Cancel", role: .cancel) { webURLText = "" }
+        } message: {
+            Text("Enter a page URL to use as an animated wallpaper.")
+        }
+    }
+
+    private func importMedia(_ kind: WallpaperKind) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = kind == .video ? [.movie, .mpeg4Movie, .quickTimeMovie] : [.image]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            do {
+                try store.importMedia(from: url, kind: kind)
+            } catch {
+                importError = "\(url.lastPathComponent): \(error.localizedDescription)"
+            }
         }
     }
 
@@ -178,6 +213,9 @@ struct WallpaperCard: View {
                 Button("Edit Shader…") { openWindow(id: "editor", value: item.id) }
             }
             Button("Set for All Displays") { store.assignments.globalItem = item.id }
+            if item.kind == .image {
+                Button("Set via System (persists after quit)") { setViaSystem() }
+            }
             Menu("Set for Display") {
                 ForEach(engine.topology.screens) { screen in
                     Button(screen.name.isEmpty ? screen.id : screen.name) {
@@ -192,6 +230,15 @@ struct WallpaperCard: View {
             }
         }
         .onTapGesture(count: 2) { store.assignments.globalItem = item.id }
+    }
+
+    /// Set this image as the real macOS desktop picture on every screen via
+    /// NSWorkspace — zero cost, survives app quit, but no spanning/transitions.
+    private func setViaSystem() {
+        let url = store.mediaFileURL(for: item)
+        for screen in NSScreen.screens {
+            try? NSWorkspace.shared.setDesktopImageURL(url, for: screen, options: [:])
+        }
     }
 
     private var icon: String {

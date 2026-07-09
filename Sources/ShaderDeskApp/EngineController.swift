@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import SDCore
 import SDEngine
@@ -16,14 +17,20 @@ final class EngineController: ObservableObject {
 
     let store: LibraryStore
 
-    private struct DisplayUnit {
+    private final class DisplayUnit {
         let window: DesktopWindow
-        let renderer: ShaderRenderer
+        var renderer: (any WallpaperRenderer)?
+        /// The item currently rendered, and whether the renderer type matches it.
         var itemID: UUID?
+        var kind: WallpaperKind?
+
+        init(window: DesktopWindow) { self.window = window }
     }
 
     private let clock = RenderClock()
     private var units: [String: DisplayUnit] = [:]
+    /// Shared looping player for spanned video, keyed by item id.
+    private var sharedVideoPlayers: [UUID: AVQueuePlayer] = [:]
     private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
     private var storeSinks: Set<AnyCancellable> = []
@@ -93,10 +100,11 @@ final class EngineController: ObservableObject {
     func stop() {
         displayObserver = nil
         for unit in units.values {
-            unit.renderer.detach()
+            unit.renderer?.detach()
             unit.window.orderOut(nil)
         }
         units = [:]
+        sharedVideoPlayers = [:]
         topology = ScreenTopology(screens: [])
         isRunning = false
     }
@@ -105,7 +113,7 @@ final class EngineController: ObservableObject {
         isPaused = paused
         paused ? clock.pause() : clock.resume()
         for unit in units.values {
-            unit.renderer.setPaused(paused)
+            unit.renderer?.setPaused(paused)
         }
     }
 
@@ -117,7 +125,7 @@ final class EngineController: ObservableObject {
         let alive = Set(newTopology.screens.map(\.id))
 
         for (id, unit) in units where !alive.contains(id) {
-            unit.renderer.detach()
+            unit.renderer?.detach()
             unit.window.orderOut(nil)
             units.removeValue(forKey: id)
         }
@@ -128,16 +136,9 @@ final class EngineController: ObservableObject {
                     unit.window.setFrame(screen.frame, display: true)
                 }
             } else {
-                do {
-                    let window = DesktopWindow(screenFrame: screen.frame)
-                    let renderer = try ShaderRenderer(clock: clock)
-                    renderer.attach(to: window.contentView!)
-                    renderer.setPaused(isPaused)
-                    window.assertDesktopPlacement()
-                    units[screen.id] = DisplayUnit(window: window, renderer: renderer, itemID: nil)
-                } catch {
-                    lastError = error.localizedDescription
-                }
+                let window = DesktopWindow(screenFrame: screen.frame)
+                window.assertDesktopPlacement()
+                units[screen.id] = DisplayUnit(window: window)
             }
         }
 
@@ -145,29 +146,74 @@ final class EngineController: ObservableObject {
         assertPlacement()
     }
 
-    /// Give every display the program its assignment resolves to, and the
-    /// viewport for the current mode.
+    /// Give every display the renderer + viewport its assignment resolves to.
     private func applyAssignments() {
         guard isRunning else { return }
-        let viewports = CanvasLayout.viewports(for: topology, mode: store.assignments.mode)
+        let mode = store.assignments.mode
+        let viewports = CanvasLayout.viewports(for: topology, mode: mode)
         lastError = nil
 
-        for (displayID, var unit) in units {
-            // Assignment refs resolve through playlists to a concrete item.
+        // Spanned video shares one player across displays; forget stale ones.
+        let resolvedIDs = Set(units.keys.compactMap { displayID in
+            store.resolveWallpaper(store.assignments.item(forDisplay: displayID))
+        })
+        sharedVideoPlayers = sharedVideoPlayers.filter { resolvedIDs.contains($0.key) }
+
+        for (displayID, unit) in units {
             let itemID = store.resolveWallpaper(store.assignments.item(forDisplay: displayID))
                 ?? WallpaperItem.builtinAurora.id
+            guard let item = store.item(withID: itemID) else { continue }
+
+            // Rebuild the renderer if the item (or its kind) changed.
             if unit.itemID != itemID {
                 do {
-                    try unit.renderer.compile(program(for: itemID))
+                    let renderer = try makeRenderer(for: item, mode: mode)
+                    unit.renderer?.detach()
+                    renderer.attach(to: unit.window.contentView!)
+                    renderer.setPaused(isPaused)
+                    unit.renderer = renderer
                     unit.itemID = itemID
-                    units[displayID] = unit
+                    unit.kind = item.kind
                 } catch {
                     lastError = error.localizedDescription
                 }
             }
             if let viewport = viewports[displayID] {
-                unit.renderer.update(viewport: viewport)
+                unit.renderer?.update(viewport: viewport)
             }
+        }
+    }
+
+    /// Build the right renderer for an item's kind.
+    private func makeRenderer(for item: WallpaperItem, mode: MultiDisplayMode) throws -> any WallpaperRenderer {
+        switch item.kind {
+        case .shader:
+            let renderer = try ShaderRenderer(clock: clock)
+            try renderer.compile(program(for: item.id))
+            return renderer
+
+        case .video:
+            let url = store.mediaFileURL(for: item)
+            if mode == .spanned {
+                let shared = sharedVideoPlayers[item.id] ?? {
+                    let player = AVQueuePlayer()
+                    player.isMuted = true
+                    _ = AVPlayerLooper(player: player, templateItem: AVPlayerItem(url: url))
+                    sharedVideoPlayers[item.id] = player
+                    return player
+                }()
+                return VideoRenderer(url: url, sharedPlayer: shared)
+            }
+            return VideoRenderer(url: url)
+
+        case .image:
+            return ImageRenderer(url: store.mediaFileURL(for: item))
+
+        case .web:
+            guard let url = URL(string: item.source) else {
+                throw ShaderCompileError(diagnostics: [], log: "Invalid web URL")
+            }
+            return WebRenderer(url: url)
         }
     }
 
@@ -176,21 +222,16 @@ final class EngineController: ObservableObject {
         guard let item = store.item(withID: itemID) else {
             throw ShaderCompileError(diagnostics: [], log: "Wallpaper not found in library")
         }
-        let program = try resolveProgram(item)
+        let program = try ProgramResolver.program(for: item, store: store)
         programCache[itemID] = program
         return program
-    }
-
-    private func resolveProgram(_ item: WallpaperItem) throws -> FragmentProgram {
-        try ProgramResolver.program(for: item, store: store)
     }
 
     /// Called when a shader item's source changed (editor save): recompile users.
     func invalidateProgram(for itemID: UUID) {
         programCache.removeValue(forKey: itemID)
-        for (displayID, var unit) in units where unit.itemID == itemID {
-            unit.itemID = nil
-            units[displayID] = unit
+        for unit in units.values where unit.itemID == itemID {
+            unit.itemID = nil   // force rebuild on next apply
         }
         applyAssignments()
     }
