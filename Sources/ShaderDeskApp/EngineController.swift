@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import SDCore
 import SDEngine
+import SDShaderCompiler
 
 /// The conductor: owns one desktop window + renderer per display, reconciles
 /// them against topology changes, and applies the multi-display mode.
@@ -16,6 +17,13 @@ final class EngineController: ObservableObject {
     }
     /// Renders the bezel-crossing diagnostic pattern instead of the default shader.
     @Published var useDiagnosticShader = false {
+        didSet {
+            currentProgram = useDiagnosticShader ? .spanDiagnostic : .default
+        }
+    }
+
+    /// The shader every display renders (per-display assignments arrive in Phase 4).
+    @Published var currentProgram: FragmentProgram = .default {
         didSet { if isRunning { recompileAll() } }
     }
 
@@ -30,14 +38,25 @@ final class EngineController: ObservableObject {
     private var displayObserver: DisplayObserver?
     private var spaceObserver: (any NSObjectProtocol)?
 
-    private var currentFragment: String {
-        useDiagnosticShader ? BuiltinShaders.spanDiagnosticFragment : BuiltinShaders.defaultFragment
-    }
-
     init() {
-        // Dev flag: launch with the bezel-crossing diagnostic pattern active.
-        if ProcessInfo.processInfo.arguments.contains("--diagnostic") {
+        // Dev flags: --diagnostic renders the bezel-crossing pattern;
+        // --shadertoy <file.glsl> translates and renders a ShaderToy shader.
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--diagnostic") {
             useDiagnosticShader = true
+            currentProgram = .spanDiagnostic
+        }
+        if let flagIndex = arguments.firstIndex(of: "--shadertoy"), flagIndex + 1 < arguments.count {
+            do {
+                let glsl = try String(contentsOfFile: arguments[flagIndex + 1], encoding: .utf8)
+                let translated = try ShaderToyTranslator.translate(glsl)
+                currentProgram = FragmentProgram(
+                    librarySource: translated.mslSource,
+                    functionName: translated.functionName
+                )
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
@@ -96,7 +115,7 @@ final class EngineController: ObservableObject {
                 do {
                     let window = DesktopWindow(screenFrame: screen.frame)
                     let renderer = try ShaderRenderer(clock: clock)
-                    try renderer.compile(fragmentSource: currentFragment)
+                    try renderer.compile(currentProgram)
                     renderer.attach(to: window.contentView!)
                     window.assertDesktopPlacement()
                     units[screen.id] = DisplayUnit(window: window, renderer: renderer)
@@ -122,7 +141,7 @@ final class EngineController: ObservableObject {
     private func recompileAll() {
         for unit in units.values {
             do {
-                try unit.renderer.compile(fragmentSource: currentFragment)
+                try unit.renderer.compile(currentProgram)
             } catch {
                 lastError = error.localizedDescription
             }

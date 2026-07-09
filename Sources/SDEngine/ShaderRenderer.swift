@@ -24,6 +24,7 @@ public final class ShaderRenderer: NSObject, WallpaperRenderer {
     private let clock: RenderClock
 
     private var pipelineState: MTLRenderPipelineState?
+    private var vertexFunction: MTLFunction?
     private var mtkView: MTKView?
     private var viewDelegate: Delegate?
 
@@ -43,17 +44,22 @@ public final class ShaderRenderer: NSObject, WallpaperRenderer {
         self.clock = clock
     }
 
-    /// Compile `fragmentSource` (appended to the shared MSL header) into the
-    /// active pipeline. Throws with the Metal compiler log on failure; the
-    /// previous pipeline keeps drawing until a new one is ready.
-    public func compile(fragmentSource: String) throws {
-        let source = BuiltinShaders.mslHeader + "\n" + fragmentSource
-        let library = try device.makeLibrary(source: source, options: nil)
-        guard let vertexFn = library.makeFunction(name: "sd_vertex_main") else {
+    /// Compile a fragment program into the active pipeline. Throws with the
+    /// Metal compiler log on failure; the previous pipeline keeps drawing
+    /// until a new one is ready. Vertex and fragment functions may come from
+    /// different MTLLibraries (Metal allows this), so translated ShaderToy
+    /// sources don't have to merge with our header.
+    public func compile(_ program: FragmentProgram) throws {
+        if vertexFunction == nil {
+            let vertexLibrary = try device.makeLibrary(source: BuiltinShaders.mslHeader, options: nil)
+            vertexFunction = vertexLibrary.makeFunction(name: "sd_vertex_main")
+        }
+        guard let vertexFn = vertexFunction else {
             throw Error.missingEntryPoint("sd_vertex_main")
         }
-        guard let fragmentFn = library.makeFunction(name: "sd_fragment_main") else {
-            throw Error.missingEntryPoint("sd_fragment_main")
+        let library = try device.makeLibrary(source: program.librarySource, options: nil)
+        guard let fragmentFn = library.makeFunction(name: program.functionName) else {
+            throw Error.missingEntryPoint(program.functionName)
         }
 
         let descriptor = MTLRenderPipelineDescriptor()

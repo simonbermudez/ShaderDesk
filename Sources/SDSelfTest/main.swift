@@ -6,7 +6,10 @@
 // Later phases register shader-corpus and policy checks here.
 
 import Foundation
+import Metal
 import SDCore
+import SDEngine
+import SDShaderCompiler
 
 struct Check {
     let name: String
@@ -79,6 +82,74 @@ checks.append(Check(name: "Topology sorts screens stably left-to-right") {
     let vp = CanvasLayout.viewports(for: topo, mode: .independent)
     try expect(vp["L"]!.displayIndex == 0 && vp["R"]!.displayIndex == 1, "indices")
 })
+
+// MARK: - Shader translation corpus
+
+/// Translate + Metal-compile + build a render pipeline: the full path a pasted
+/// ShaderToy shader takes to the desktop.
+func buildPipeline(_ program: FragmentProgram, device: any MTLDevice) throws {
+    let library = try MSLCompiler.makeLibrary(device: device, source: program.librarySource,
+                                              userLineOffset: program.userLineOffset)
+    guard let fragment = library.makeFunction(name: program.functionName) else {
+        throw Failure(message: "missing fragment function \(program.functionName)")
+    }
+    let vertexLibrary = try device.makeLibrary(source: BuiltinShaders.mslHeader, options: nil)
+    let descriptor = MTLRenderPipelineDescriptor()
+    descriptor.vertexFunction = vertexLibrary.makeFunction(name: "sd_vertex_main")
+    descriptor.fragmentFunction = fragment
+    descriptor.colorAttachments[0].pixelFormat = .bgra8Unorm
+    _ = try device.makeRenderPipelineState(descriptor: descriptor)
+}
+
+if let device = MTLCreateSystemDefaultDevice() {
+    for entry in shaderToyCorpus {
+        checks.append(Check(name: "corpus: \(entry.name)") {
+            let out = try ShaderToyTranslator.translate(entry.glsl)
+            try buildPipeline(FragmentProgram(librarySource: out.mslSource,
+                                              functionName: out.functionName), device: device)
+        })
+    }
+
+    checks.append(Check(name: "corpus: built-in MSL shaders still compile") {
+        try buildPipeline(.default, device: device)
+        try buildPipeline(.spanDiagnostic, device: device)
+    })
+
+    checks.append(Check(name: "diagnostics: error reports correct user line") {
+        // Error is on line 3 of the user source ("vec3 c = ..." bad assignment).
+        let bad = """
+        void mainImage(out vec4 fragColor, in vec2 fragCoord) {
+            vec2 uv = fragCoord / iResolution.xy;
+            vec3 c = uv;
+            fragColor = vec4(c, 1.0);
+        }
+        """
+        do {
+            _ = try ShaderToyTranslator.translate(bad)
+            throw Failure(message: "expected translation to fail")
+        } catch let error as ShaderCompileError {
+            try expect(error.diagnostics.contains { $0.line == 3 && $0.severity == .error },
+                       "no line-3 error in \(error.diagnostics)")
+        }
+    })
+
+    checks.append(Check(name: "diagnostics: unsupported features rejected clearly") {
+        do {
+            _ = try ShaderToyTranslator.translate("vec2 mainSound(int samp, float time) { return vec2(0.0); }")
+            throw Failure(message: "expected mainSound rejection")
+        } catch let error as ShaderCompileError {
+            try expect(error.log.contains("Audio shaders"), "wrong message: \(error.log)")
+        }
+        do {
+            _ = try ShaderToyTranslator.translate("float x = 1.0;") // no mainImage
+            throw Failure(message: "expected missing-mainImage rejection")
+        } catch let error as ShaderCompileError {
+            try expect(error.log.contains("mainImage"), "wrong message: \(error.log)")
+        }
+    })
+} else {
+    print("SKIP shader corpus (no Metal device)")
+}
 
 // MARK: - Runner
 
