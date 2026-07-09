@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+      Hardened Runtime entitlements for a Developer-ID / notarized build.
+      ShaderDesk is NOT sandboxed (it manages desktop-level windows and reads
+      user media), so no com.apple.security.app-sandbox key.
+    -->
+    <!-- WKWebView (web wallpapers) spawns helper processes needing outbound net. -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+</dict>
+</plist>
